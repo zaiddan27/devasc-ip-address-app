@@ -19,11 +19,14 @@ Design notes for future maintainers:
     - `get_ip_details` tries ipapi.co first, then falls back to ip-api.com.
       Both providers report errors differently (see `_ipapi_co_details` and
       `_ip_api_com_details` below), so each has its own small parser that
-      returns `None` on failure and a fully-populated dict on success. Only
+      returns `None` on failure and a fully-populated dict on success
+      (including Latitude/Longitude via `_coord`, for the "show on a map"
+      feature). Only
       if *both* fail does `get_ip_details` raise `ConnectionError`.
 """
 
 import ipaddress
+import math
 
 import requests
 
@@ -45,6 +48,8 @@ _DETAIL_KEYS = (
     "Region",
     "City",
     "Timezone",
+    "Latitude",
+    "Longitude",
     "Source",
 )
 
@@ -112,6 +117,24 @@ def _clean(value):
     return value
 
 
+def _coord(value, limit):
+    """Return `value` as a float rounded to 4 decimals, or 'N/A' if unusable.
+
+    Providers may send a number or a numeric string. Anything missing,
+    non-numeric, NaN/inf or outside +/-`limit` (90 for latitude, 180 for
+    longitude) becomes 'N/A' so a bad value never ends up on a map.
+    """
+    if isinstance(value, bool):  # bool is an int subclass; True is not a coordinate
+        return "N/A"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(number) or abs(number) > limit:
+        return "N/A"
+    return round(number, 4)
+
+
 def _ipapi_co_details(ip):
     """Fetch and map details from ipapi.co. Return None if it failed.
 
@@ -140,6 +163,8 @@ def _ipapi_co_details(ip):
         "Region": _clean(data.get("region")),
         "City": _clean(data.get("city")),
         "Timezone": _clean(data.get("timezone")),
+        "Latitude": _coord(data.get("latitude"), 90),
+        "Longitude": _coord(data.get("longitude"), 180),
         "Source": "ipapi.co",
     }
 
@@ -172,6 +197,8 @@ def _ip_api_com_details(ip):
         "Region": _clean(data.get("regionName")),
         "City": _clean(data.get("city")),
         "Timezone": _clean(data.get("timezone")),
+        "Latitude": _coord(data.get("lat"), 90),
+        "Longitude": _coord(data.get("lon"), 180),
         "Source": "ip-api.com",
     }
 
@@ -180,7 +207,9 @@ def get_ip_details(ip=None):
     """Return a dict of provider details for `ip`, or this computer's IP when None.
 
     Keys, in order: IP, ISP, ASN, Country, Country code, Region, City,
-    Timezone, Source. Missing individual fields are "N/A".
+    Timezone, Latitude, Longitude, Source. Missing individual fields are
+    "N/A". Latitude/Longitude are floats rounded to 4 decimals (or "N/A"
+    when the provider gave no usable coordinate).
 
     Tries ipapi.co first; if it fails, errors, or is rate-limited, falls
     back to ip-api.com. If both fail, raises ConnectionError with a

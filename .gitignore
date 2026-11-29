@@ -18,3 +18,13 @@ Thumbs.db
 build/
 dist/
 *.spec
+# ...except our own build recipe: the CI/CD pipeline needs it to build the exe.
+!IP_PAPI.spec
+
+# Test coverage output (CI uploads coverage.xml as an artifact instead)
+.coverage
+coverage.xml
+htmlcov/
+
+# Lint cache
+.ruff_cache/

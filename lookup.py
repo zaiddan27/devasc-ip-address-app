@@ -96,7 +96,9 @@ def resolve_target(target):
     try:
         results = socket.getaddrinfo(host, None)
     except socket.gaierror:
-        raise ValueError(f"Could not resolve '{host}'.")
+        # "from None" hides the low-level socket traceback: the user only
+        # needs our friendly message (ruff rule B904).
+        raise ValueError(f"Could not resolve '{host}'.") from None
 
     if not results:
         raise ValueError(f"Could not resolve '{host}'.")
