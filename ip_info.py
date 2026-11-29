@@ -132,7 +132,7 @@ def _coord(value, limit):
         return "N/A"
     if not math.isfinite(number) or abs(number) > limit:
         return "N/A"
-    return round(number, 4)
+    return round(number, 2)
 
 
 def _ipapi_co_details(ip):
