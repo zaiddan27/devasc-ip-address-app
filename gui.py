@@ -12,6 +12,9 @@ Layout ("paper"): a sidebar with the app name and the five features, and a
 main sheet with a big feature number, the input row, the result as a
 label/value list, and a status line at the bottom. Network calls run on a
 background thread so the window never freezes while an API answers.
+
+Map feature (feature 6, Ctrl+6, and the "Show on map" button) added by Jerome,
+branch feature/map-gui.
 """
 
 import os
@@ -19,8 +22,10 @@ import queue
 import sys
 import threading
 
+import geo
 import ip_info
 import lookup
+import map_view
 import subnet_tools
 import ui
 
@@ -49,12 +54,14 @@ FEATURES = [
     ("3", "Classify an IP address", "classify", "IP address", "10.0.0.5"),
     ("4", "Subnet calculator", "subnet", "Network in CIDR notation", "192.168.10.0/26"),
     ("5", "Export last result", "export", "", ""),
+    ("6", "Map an IP or domain", "map", "IP or domain (blank = my IP)", ""),
 ]
 
 HINTS = {
     "lookup": "Type an IP address, a domain such as cisco.com, or paste a URL, then press Enter.",
     "classify": "Type an IPv4 or IPv6 address, then press Enter.",
     "subnet": "Type a network such as 192.168.10.0/26, then press Enter.",
+    "map": "Type an IP or domain, or leave it blank for your own public IP, then press Enter.",
 }
 
 SECTION_LABELS = {
@@ -63,6 +70,7 @@ SECTION_LABELS = {
     "classify": "classify",
     "subnet": "subnet",
     "export": "export",
+    "map": "map",
 }
 
 DESCRIPTIONS = {
@@ -71,6 +79,7 @@ DESCRIPTIONS = {
     "classify": "Works offline. Says whether an address is private (RFC 1918), public, loopback, link-local and so on.",
     "subnet": "Works offline. Mask, wildcard, broadcast, host range and how many hosts fit.",
     "export": "Saves the last result as a JSON or CSV file in the exports folder, ready to attach to a ticket.",
+    "map": "Finds where an IP or domain is (roughly) and opens a map in your browser. Blank means your own public IP.",
 }
 
 
@@ -79,13 +88,58 @@ def spaced(text):
     return " ".join(str(text).upper()).replace("   ", "     ")
 
 
-def run_action(action, value=""):
+def place_from_result(result):
+    """Build a map `place` dict from a result table, or None when the result
+    has no usable Latitude/Longitude (e.g. "N/A", private address, subnet)."""
+    if not isinstance(result, dict):
+        return None
+    coords = geo.parse_coords(result.get("Latitude"), result.get("Longitude"))
+    if coords is None:
+        return None
+    radius = result.get("Radius km")
+    if isinstance(radius, bool) or not isinstance(radius, (int, float)):
+        radius = geo.approx_radius_km(result)
+    place = {k: result.get(k, "") for k in ("Query", "City", "Region", "Country", "ISP", "Source")}
+    place["IP"] = result.get("IP") or result.get("IPv4") or ""
+    place["Latitude"], place["Longitude"] = coords
+    place["Radius km"] = radius
+    return place
+
+
+def _map_action(value, session):
+    """Locate `value` (blank = my IP), save the map file, return the result."""
+    place = lookup.locate(value or None)
+    origin = None
+    if value:
+        session = session if session is not None else {}
+        origin = session.get("origin")
+        if origin is None:
+            try:
+                origin = lookup.locate(None)
+                session["origin"] = origin
+            except Exception:  # best effort only: the map works without it
+                origin = None
+    path = map_view.save_map(place, origin)
+    here = geo.parse_coords(place.get("Latitude"), place.get("Longitude"))
+    result = dict(place)
+    result["Coordinates"] = geo.format_coords(place.get("Latitude"), place.get("Longitude"))
+    if origin and here and origin.get("IP") != place.get("IP"):
+        there = geo.parse_coords(origin.get("Latitude"), origin.get("Longitude"))
+        if there:
+            result["Distance from you"] = geo.describe_distance(geo.haversine_km(there, here))
+    result["Map file"] = path
+    return f"Map: {value or 'my public IP'}", result
+
+
+def run_action(action, value="", session=None):
     """Run one feature and return (title, result dict).
 
     This is the whole bridge between the window and the tested modules, and
     the part tests/test_gui.py checks. Errors are raised exactly as the
-    modules raise them (ValueError for bad input, ConnectionError when the
-    APIs fail) so the window can show them as messages.
+    modules raise them (ValueError for bad input, LookupError when no
+    coordinates exist, ConnectionError when the APIs fail) so the window can
+    show them as messages. `session` is a dict the window keeps between runs
+    (caches the user's own location for the map's distance line).
     """
     value = (value or "").strip()
     if action == "my_ip":
@@ -107,6 +161,8 @@ def run_action(action, value=""):
         return f"Address: {value}", subnet_tools.classify_address(value)
     if action == "subnet":
         return f"Subnet: {value}", subnet_tools.subnet_info(value)
+    if action == "map":
+        return _map_action(value, session)
     raise ValueError(f"Unknown feature: {action}")
 
 
@@ -128,6 +184,7 @@ class App:
         self.last_title = ""
         self.busy = False
         self.current = None
+        self.session = {}  # e.g. cached "origin" (my own location) for maps
 
         fam = set(tkfont.families(root))
         display = _pick(fam, "Bahnschrift", "Arial Narrow", "Helvetica Neue", "Arial")
@@ -184,7 +241,7 @@ class App:
         foot = tk.Label(side, text="Team NEVER GROW OLD\nDEVASC · Project Activity 3",
                         font=self.f_small, fg=MUTED, bg=PAPER_2, justify="left", anchor="w")
         foot.pack(side="bottom", fill="x", padx=28, pady=26)
-        tk.Label(side, text="Ctrl+1 to Ctrl+5 switch features.\nEnter runs the current one.",
+        tk.Label(side, text="Ctrl+1 to Ctrl+6 switch features.\nEnter runs the current one.",
                  font=self.f_small, fg=MUTED, bg=PAPER_2, anchor="w", justify="left").pack(side="bottom", fill="x", padx=28)
 
     def _build_main(self):
@@ -226,6 +283,8 @@ class App:
         self._button(self.export_row, "Save as JSON", lambda: self.export("json")).pack(side="left")
         self._button(self.export_row, "Save as CSV", lambda: self.export("csv"), ghost=True).pack(side="left", padx=(10, 0))
         self._button(self.export_row, "Open exports folder", self.open_exports, ghost=True).pack(side="left", padx=(10, 0))
+
+        self.map_btn = self._button(self.export_row, "Show on map", self.show_on_map, ghost=True)
 
         # my-ip row (only for feature 1)
         self.myip_row = tk.Frame(main, bg=SHEET)
@@ -285,6 +344,7 @@ class App:
 
         for frame in (self.input_row, self.export_row, self.myip_row):
             frame.pack_forget()
+        self.map_btn.pack_forget()
         anchor = self.desc
         if prompt:
             self.prompt.configure(text=spaced(prompt))
@@ -303,6 +363,8 @@ class App:
                 self._clear_result("Nothing to export yet. Run one of features 1 to 4 first.")
             else:
                 self._show_result(self.last_title, self.last_result)
+                if place_from_result(self.last_result):
+                    self.map_btn.pack(side="left", padx=(10, 0))
         self._set_status("", "")
 
     def run(self):
@@ -316,9 +378,11 @@ class App:
 
         def work():
             try:
-                outcome = ("ok", run_action(action, value))
+                outcome = ("ok", run_action(action, value, self.session))
             except ValueError as exc:
                 outcome = ("error", f"Invalid input: {exc}")
+            except LookupError as exc:
+                outcome = ("error", f"Not found: {exc}")
             except ConnectionError as exc:
                 outcome = ("error", f"Network error: {exc}")
             except Exception as exc:  # keep the window alive on anything unexpected
@@ -349,10 +413,33 @@ class App:
             self._show_result(title, data)
             if action == "subnet":
                 self._draw_gauge(data)
-            self._set_status("ok", "Done. Feature 5 can save this result.")
+            if action == "map":
+                path = data.get("Map file", "")
+                if map_view.open_in_browser(path):
+                    self._set_status("ok", "Done. The map opened in your browser.")
+                else:
+                    self._set_status("info", f"Could not open a browser. The map is saved at {path}")
+            else:
+                self._set_status("ok", "Done. Feature 5 can save this result.")
         else:
             self._show_error(payload)
             self._set_status("", "Fix the input or check the connection, then run again.")
+
+    def show_on_map(self):
+        """Map the CURRENT result from its own coordinates (no new API call)."""
+        place = place_from_result(self.last_result)
+        if place is None:
+            self._set_status("error", "This result has no coordinates to map.")
+            return
+        try:
+            path = map_view.save_map(place, self.session.get("origin"))
+        except (OSError, ValueError) as exc:
+            self._set_status("error", f"Could not save the map: {exc}")
+            return
+        if map_view.open_in_browser(path):
+            self._set_status("ok", "The map opened in your browser.")
+        else:
+            self._set_status("info", f"Could not open a browser. The map is saved at {path}")
 
     def _show_error(self, message):
         for child in self.result.winfo_children():
@@ -410,6 +497,10 @@ class App:
                 row=r, column=0, sticky="w", padx=(0, 34), pady=1)
             tk.Label(grid, text=str(value), font=self.f_mono if info else self.f_mono_b,
                      fg=MUTED if info else INK, bg=SHEET, anchor="w").grid(row=r, column=1, sticky="w", pady=1)
+        if self.current != "export" and place_from_result(data):
+            bar = tk.Frame(self.result, bg=SHEET)
+            bar.pack(anchor="w", pady=(14, 0))
+            self._button(bar, "Show on map", self.show_on_map, ghost=True).pack(side="left")
 
     def _draw_gauge(self, data):
         prefix = int(data["Prefix length"])
