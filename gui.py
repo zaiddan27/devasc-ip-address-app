@@ -238,7 +238,7 @@ class App:
                 widget.bind("<Button-1>", lambda _e, a=action: self.select(a))
             self.nav[action] = (row, num, txt)
 
-        foot = tk.Label(side, text="Team NEVER GROW OLD\nDEVASC · Project Activity 3",
+        foot = tk.Label(side, text="Team NEVER GROW OLD\nDEVASC · Project Activity 4",
                         font=self.f_small, fg=MUTED, bg=PAPER_2, justify="left", anchor="w")
         foot.pack(side="bottom", fill="x", padx=28, pady=26)
         tk.Label(side, text="Ctrl+1 to Ctrl+6 switch features.\nEnter runs the current one.",
