@@ -29,7 +29,9 @@ jobs:
       # Get our code onto the runner.
       - uses: actions/checkout@v7
       # Ruff reads ruff.toml and fails the job on any violation.
-      - uses: astral-sh/ruff-action@v4
+      # Exact version: ruff-action publishes no floating major tag (v4), so
+      # "@v4" failed to resolve. Dependabot keeps this pin up to date.
+      - uses: astral-sh/ruff-action@v4.1.0
 
   # ---------------------------------------------------------------- test
   test:
