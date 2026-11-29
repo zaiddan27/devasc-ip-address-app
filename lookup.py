@@ -5,6 +5,9 @@ Owner: John Patrick (branch: feature/lookup)
 Public API (see docs/INTERFACES.md for the binding contract):
     resolve_target(target) -> IP address string
     lookup(target)         -> dict: Query, IP, then provider details
+    locate(target=None)    -> dict: map-ready location for a target, or for
+                              this computer's own public IP when target is
+                              None/blank (feature/map-locate, John Patrick)
 
 Design notes for the next team:
     - `ip_info` is imported at module level (not inside functions) so that
@@ -21,6 +24,7 @@ import ipaddress
 import socket
 from urllib.parse import urlsplit
 
+import geo
 import ip_info
 
 
@@ -156,3 +160,59 @@ def lookup(target):
             continue  # already present as the second key of `result`
         result[key] = value
     return result
+
+
+def locate(target=None):
+    """Return the approximate map location of `target`, or of this computer.
+
+    Owner: John Patrick (branch: feature/map-locate)
+
+    Args:
+        target: an IP, domain, or URL; None or blank means "my public IP".
+
+    Returns:
+        dict with keys, in order: Query, IP, Latitude, Longitude (floats),
+        City, Region, Country, ISP, Source, Radius km (int, from
+        geo.approx_radius_km).
+
+    Raises:
+        ValueError: bad input (from resolve_target), or a private/reserved
+            address that has no map location.
+        LookupError: the provider returned no usable coordinates.
+        ConnectionError: propagated from ip_info if every provider fails.
+    """
+    if target is None or not str(target).strip():
+        query = "My public IP"
+        result = ip_info.get_ip_details()
+    else:
+        query = target
+        result = lookup(target)
+
+    ip = result.get("IP", "N/A")
+    if "Note" in result:
+        raise ValueError(
+            f"{ip} is a private or reserved address, so it has no location "
+            "to show on a map."
+        )
+
+    coords = geo.parse_coords(
+        result.get("Latitude", "N/A"), result.get("Longitude", "N/A")
+    )
+    if coords is None:
+        raise LookupError(
+            f"The location provider returned no usable coordinates for {ip}."
+        )
+    lat, lon = coords
+
+    return {
+        "Query": query,
+        "IP": ip,
+        "Latitude": lat,
+        "Longitude": lon,
+        "City": result.get("City", "N/A"),
+        "Region": result.get("Region", "N/A"),
+        "Country": result.get("Country", "N/A"),
+        "ISP": result.get("ISP", "N/A"),
+        "Source": result.get("Source", "N/A"),
+        "Radius km": geo.approx_radius_km(result),
+    }
