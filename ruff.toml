@@ -1,0 +1,9 @@
+# Ruff = fast Python linter. CI runs it first so style/bug problems fail early.
+target-version = "py311"
+line-length = 100
+extend-exclude = [".venv", "build", "dist", "exports"]
+
+[lint]
+# E4/E7/E9 = import, statement and syntax errors; F = pyflakes (unused names,
+# undefined names); B = flake8-bugbear (likely bugs).
+select = ["E4", "E7", "E9", "F", "B"]

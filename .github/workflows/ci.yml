@@ -1,0 +1,137 @@
+# CI/CD pipeline for IP_PAPI.
+# CI  = lint + test on every push / PR, so broken code is caught early.
+# CD  = build the Windows exe on main, publish a GitHub Release on version tags.
+name: CI
+
+on:
+  push:                  # every branch: feedback while developing
+    branches: ["**"]
+    tags: ["v*"]         # version tags (v2.0.0) trigger the release path
+  pull_request:          # the merge gate: PRs into main must be green
+    branches: [main]
+  workflow_dispatch:     # lets us run it by hand from the Actions tab
+
+# Starting a new run on the same branch/PR cancels the older one (saves minutes).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: jobs can only read the repo unless they ask for more.
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------- lint
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      # Get our code onto the runner.
+      - uses: actions/checkout@v7
+      # Ruff reads ruff.toml and fails the job on any violation.
+      - uses: astral-sh/ruff-action@v4
+
+  # ---------------------------------------------------------------- test
+  test:
+    name: Test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Let every leg finish so we see ALL failures, not just the first.
+      fail-fast: false
+      # Prove the app works on both OSes and on oldest + newest Python we support.
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip   # reuse downloaded packages between runs = faster CI
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      # The GUI tests mock tkinter / network, so no display (xvfb) is needed.
+      # --cov-fail-under makes the job fail if coverage drops below the floor.
+      - name: Run tests with coverage
+        run: pytest --cov=. --cov-report=term-missing --cov-report=xml --cov-fail-under=65
+      # One copy of the report is enough; uploading from every leg would clash.
+      - name: Upload coverage report
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 14
+
+  # ----------------------------------------------------------- ci-passed
+  # ONE stable job name that summarises the pipeline. Mark THIS job as the
+  # required status check in the branch ruleset. Matrix job names change
+  # whenever the matrix changes, which would silently break the gate.
+  ci-passed:
+    name: ci-passed
+    needs: [lint, test]
+    if: always()   # run even when a needed job failed, so the gate reports red
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless lint and test both succeeded
+        run: |
+          echo "lint=${{ needs.lint.result }} test=${{ needs.test.result }}"
+          if [ "${{ needs.lint.result }}" != "success" ] || [ "${{ needs.test.result }}" != "success" ]; then
+            echo "CI failed"
+            exit 1
+          fi
+
+  # ----------------------------------------------------------- build-exe
+  # CD part 1: only builds after the gate is green, and only for main / tags.
+  build-exe:
+    name: Build Windows exe
+    needs: ci-passed
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: windows-latest   # PyInstaller builds for the OS it runs on
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install app dependencies and PyInstaller
+        run: python -m pip install -r requirements.txt "pyinstaller>=6.22,<7"
+      - name: Build one-file exe
+        run: pyinstaller IP_PAPI.spec --noconfirm
+      # Cheap sanity check: the exe exists and is not an empty/broken file.
+      - name: Smoke-check the exe
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist/IP_PAPI.exe
+          Write-Host "Size: $($exe.Length) bytes"
+          if ($exe.Length -lt 1MB) { throw "IP_PAPI.exe is suspiciously small" }
+      - name: Upload exe artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: IP_PAPI-windows
+          path: dist/IP_PAPI.exe
+          retention-days: 14
+
+  # ------------------------------------------------------------- release
+  # CD part 2: a version tag (v*) turns the built exe into a public Release.
+  release:
+    name: Publish GitHub Release
+    needs: build-exe
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the only job allowed to create releases
+    steps:
+      - name: Download the exe built above
+        uses: actions/download-artifact@v8
+        with:
+          name: IP_PAPI-windows
+      - name: Create release and attach exe
+        uses: softprops/action-gh-release@v3
+        with:
+          files: IP_PAPI.exe
+          generate_release_notes: true   # auto list of merged PRs / commits
