@@ -2,6 +2,8 @@
 
 Run with:  python main.py
 
+Option 6 saves an HTML map under exports/maps and opens it in the browser.
+
 Each menu option calls a function from one module. Until a module's owner
 implements it, the function raises NotImplementedError and the menu shows
 "not implemented yet" instead of crashing. The menu is also written to
@@ -10,12 +12,18 @@ piped input running out (EOF) - none of that should ever print a traceback.
 """
 
 import ip_info
+import geo
 import lookup
+import map_view
 import subnet_tools
 import ui
 
 # Holds the most recent result so option 5 can export it.
 last_result = None
+
+# The user's own located IP, fetched at most once per session (option 6).
+_my_place = None
+_my_place_tried = False
 
 
 def option_my_ip():
@@ -77,7 +85,7 @@ def option_subnet():
 def option_export():
     """5. Export the last result to JSON or CSV."""
     if last_result is None:
-        ui.show_message("Nothing to export yet. Run one of options 1-4 first.", "warning")
+        ui.show_message("Nothing to export yet. Run one of options 1-4 or 6 first.", "warning")
         return None
 
     fmt = ui.ask("Format (json/csv):").strip().lower()
@@ -92,12 +100,50 @@ def option_export():
     return None
 
 
+def _own_location():
+    """The user's own location for the distance line, or None. Tried once per
+    session; any failure just means no distance - never an error."""
+    global _my_place, _my_place_tried
+    if not _my_place_tried:
+        _my_place_tried = True
+        try:
+            _my_place = lookup.locate(None)
+        except Exception:
+            _my_place = None
+    return _my_place
+
+
+def option_map():
+    """6. Show an IP's approximate location on a map (opens the browser)."""
+    target = ui.ask("Enter an IP address or domain (Enter = my public IP):").strip()
+    place = lookup.locate(target or None)
+    # Only worth a second lookup when the target is someone else's address.
+    origin = _own_location() if target else None
+
+    path = map_view.save_map(place, origin)
+    opened = map_view.open_in_browser(path)
+
+    lat, lon = place["Latitude"], place["Longitude"]
+    result = dict(place)
+    result["Coordinates"] = geo.format_coords(lat, lon)
+    if origin and origin.get("IP") != place.get("IP"):
+        km = geo.haversine_km((lat, lon), (origin["Latitude"], origin["Longitude"]))
+        result["Distance from you"] = geo.describe_distance(km)
+    result["Map file"] = path
+    result["OpenStreetMap"] = map_view.osm_url(lat, lon, geo.zoom_for_radius(place["Radius km"]))
+    if not opened:
+        result["Note"] = "Could not open a browser - open the map file above manually."
+    ui.show_table(f"Map: {place.get('Query', target or 'my IP')}", result)
+    return result
+
+
 MENU = {
     "1": ("My public IP", option_my_ip),
     "2": ("Look up an IP or domain", option_lookup),
     "3": ("Classify an IP address", option_classify),
     "4": ("Subnet calculator", option_subnet),
     "5": ("Export last result", option_export),
+    "6": ("Show an IP on a map", option_map),
 }
 
 
@@ -140,6 +186,9 @@ def main():
         except ValueError as exc:
             # Bad input the user typed (invalid IP, bad CIDR, etc.).
             ui.show_message(f"Invalid input: {exc}", "error")
+        except LookupError as exc:
+            # No usable coordinates / nothing found for that address.
+            ui.show_message(f"Not found: {exc}", "error")
         except ConnectionError as exc:
             # A network/API call failed.
             ui.show_message(f"Network error: {exc}", "error")
