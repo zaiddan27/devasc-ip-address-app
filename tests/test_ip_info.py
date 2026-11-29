@@ -73,12 +73,15 @@ def test_get_ip_details_ipapi_co_success():
         "region": "California",
         "city": "Mountain View",
         "timezone": "America/Los_Angeles",
+        "latitude": 37.386,
+        "longitude": -122.0838,
     }
     with patch("ip_info.requests.get", return_value=FakeResponse(payload)):
         result = ip_info.get_ip_details("8.8.8.8")
 
     assert list(result.keys()) == [
-        "IP", "ISP", "ASN", "Country", "Country code", "Region", "City", "Timezone", "Source",
+        "IP", "ISP", "ASN", "Country", "Country code", "Region", "City", "Timezone",
+        "Latitude", "Longitude", "Source",
     ]
     assert result["IP"] == "8.8.8.8"
     assert result["ISP"] == "Google LLC"
@@ -88,6 +91,8 @@ def test_get_ip_details_ipapi_co_success():
     assert result["Region"] == "California"
     assert result["City"] == "Mountain View"
     assert result["Timezone"] == "America/Los_Angeles"
+    assert result["Latitude"] == 37.386
+    assert result["Longitude"] == -122.0838
     assert result["Source"] == "ipapi.co"
 
 
@@ -100,6 +105,8 @@ def test_get_ip_details_ipapi_co_missing_fields_become_na():
     assert result["ISP"] == "N/A"
     assert result["ASN"] == "N/A"
     assert result["Timezone"] == "N/A"
+    assert result["Latitude"] == "N/A"
+    assert result["Longitude"] == "N/A"
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +126,8 @@ def test_get_ip_details_falls_back_on_ipapi_co_error_flag():
         "regionName": "California",
         "city": "Mountain View",
         "timezone": "America/Los_Angeles",
+        "lat": 37.4192,
+        "lon": -122.0574,
     })
 
     with patch("ip_info.requests.get", side_effect=[ipapi_co_error, ip_api_com_payload]):
@@ -133,6 +142,8 @@ def test_get_ip_details_falls_back_on_ipapi_co_error_flag():
     assert result["Region"] == "California"
     assert result["City"] == "Mountain View"
     assert result["Timezone"] == "America/Los_Angeles"
+    assert result["Latitude"] == 37.4192
+    assert result["Longitude"] == -122.0574
 
 
 def test_get_ip_details_falls_back_on_ipapi_co_429():
@@ -155,6 +166,89 @@ def test_get_ip_details_falls_back_on_ipapi_co_429():
 
     assert result["Source"] == "ip-api.com"
     assert result["ASN"] == "AS13335"
+
+
+# ---------------------------------------------------------------------------
+# get_ip_details - coordinates (Latitude / Longitude)
+# ---------------------------------------------------------------------------
+
+def _ipapi_co_coords(lat, lon):
+    return FakeResponse({"ip": "8.8.8.8", "latitude": lat, "longitude": lon})
+
+
+def _ip_api_com_coords(lat, lon):
+    """Responses that force the ip-api.com fallback, with the given coordinates."""
+    ipapi_co_error = FakeResponse({"error": True, "reason": "RateLimited"})
+    ok = FakeResponse({"status": "success", "query": "8.8.8.8", "lat": lat, "lon": lon})
+    return [ipapi_co_error, ok]
+
+
+def test_coordinates_numeric_strings_become_floats():
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords("37.386", "-122.0838")):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == 37.386
+    assert result["Longitude"] == -122.0838
+    assert isinstance(result["Latitude"], float)
+
+    with patch("ip_info.requests.get", side_effect=_ip_api_com_coords("51.5", "-0.12")):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Source"] == "ip-api.com"
+    assert result["Latitude"] == 51.5
+    assert result["Longitude"] == -0.12
+
+
+def test_coordinates_int_values_accepted():
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords(10, -20)):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == 10.0
+    assert result["Longitude"] == -20.0
+    assert isinstance(result["Latitude"], float)
+
+
+def test_coordinates_rounded_to_four_decimals():
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords(37.386123456, -122.083876543)):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == 37.3861
+    assert result["Longitude"] == -122.0839
+
+    with patch("ip_info.requests.get", side_effect=_ip_api_com_coords("1.234567", "2.345678")):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == 1.2346
+    assert result["Longitude"] == 2.3457
+
+
+@pytest.mark.parametrize("bad", [
+    None, "", "abc", "12,5", float("nan"), float("inf"), float("-inf"), True, [], {},
+])
+def test_coordinates_unusable_values_become_na(bad):
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords(bad, bad)):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == "N/A"
+    assert result["Longitude"] == "N/A"
+
+
+def test_coordinates_out_of_range_become_na():
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords(90.5, 180.5)):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == "N/A"
+    assert result["Longitude"] == "N/A"
+
+    with patch("ip_info.requests.get", side_effect=_ip_api_com_coords(-91, -181)):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == "N/A"
+    assert result["Longitude"] == "N/A"
+
+
+def test_coordinates_boundaries_and_one_bad_one_good():
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords(-90, 180)):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == -90.0
+    assert result["Longitude"] == 180.0
+
+    with patch("ip_info.requests.get", return_value=_ipapi_co_coords(12.5, "bad")):
+        result = ip_info.get_ip_details("8.8.8.8")
+    assert result["Latitude"] == 12.5
+    assert result["Longitude"] == "N/A"
 
 
 # ---------------------------------------------------------------------------
