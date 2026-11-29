@@ -177,3 +177,49 @@ def test_option_map_blank_means_my_ip_and_no_origin_lookup(monkeypatch):
 
 def test_menu_has_map_option():
     assert main.MENU["6"][1] is main.option_map
+
+
+# --- great_circle_path: the line must take the short way round the globe ---
+
+MTV = (37.423, -122.0834)
+PASIG = (14.5764, 121.0851)
+
+
+def test_great_circle_path_endpoints():
+    path = map_view.great_circle_path(MTV, PASIG)
+    assert path[0] == [MTV[1], MTV[0]]
+    assert path[-1][1] == PASIG[0]
+    assert (path[-1][0] - PASIG[1]) % 360 in (0, 360) or abs((path[-1][0] - PASIG[1]) % 360) < 1e-9
+
+
+def test_great_circle_path_crosses_pacific_not_atlantic():
+    path = map_view.great_circle_path(MTV, PASIG)
+    assert all(abs(b[0] - a[0]) < 180 for a, b in zip(path, path[1:], strict=False))
+    assert path[-1][0] < -180  # went west: 121.0851 - 360
+    assert abs(path[-1][0] - (PASIG[1] - 360)) < 1e-9
+    assert 14 <= max(abs(p[1]) for p in path) <= 60
+
+
+def test_great_circle_path_short_route_keeps_normal_longitudes():
+    path = map_view.great_circle_path((14.5995, 120.9842), (35.6762, 139.6503))
+    assert all(0 < p[0] < 180 for p in path)
+
+
+def test_great_circle_path_identical_points():
+    assert map_view.great_circle_path((10, 20), (10, 20)) == [[20, 10], [20, 10]]
+
+
+def test_great_circle_path_antipodal_does_not_crash():
+    path = map_view.great_circle_path((0, 0), (0, 180))
+    assert len(path) > 1 and path[0] == [0, 0]
+
+
+def test_build_map_html_embeds_short_way_path():
+    mtv = dict(MANILA, IP="8.8.8.8", Latitude=MTV[0], Longitude=MTV[1], City="Mountain View")
+    pasig = dict(MANILA, IP="2.2.2.2", Latitude=PASIG[0], Longitude=PASIG[1], City="Pasig")
+    data = _data(map_view.build_map_html(mtv, pasig))
+    lons = [p[0] for p in data["path"]]
+    assert max(lons) - min(lons) < 180
+    assert data["bounds"][1][0] - data["bounds"][0][0] < 180
+    assert data["origin"]["lon"] == data["path"][-1][0]
+    assert _data(map_view.build_map_html(mtv))["path"] is None

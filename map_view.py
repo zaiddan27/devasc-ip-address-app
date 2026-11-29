@@ -12,6 +12,7 @@ page fills the card with textContent only.
 
 import html
 import json
+import math
 import re
 import webbrowser
 from datetime import datetime
@@ -67,6 +68,60 @@ def _json_for_html(data):
     )
 
 
+def great_circle_path(a, b, points=64):
+    """Great-circle path from a to b as [lon, lat] pairs, longitudes unwrapped.
+
+    WHY: a straight segment between raw longitudes (e.g. -122 and +121) runs
+    the long way round the globe, and a min/max bounding box over them zooms
+    out to the whole world. The real shortest route crosses the antimeridian,
+    so consecutive longitudes are unwrapped (+/-360) to never jump by more than
+    180 degrees; MapLibre draws values beyond +/-180 correctly. a and b are
+    (lat, lon) in degrees; the first point is a, the last is b (maybe +/-360).
+    """
+    (lat1, lon1), (lat2, lon2) = a, b
+    if (lat1, lon1) == (lat2, lon2):
+        return [[lon1, lat1], [lon2, lat2]]
+
+    def vec(lat, lon):
+        la, lo = math.radians(lat), math.radians(lon)
+        return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+    v1, v2 = vec(lat1, lon1), vec(lat2, lon2)
+    dot = max(-1.0, min(1.0, sum(x * y for x, y in zip(v1, v2, strict=True))))
+    omega = math.acos(dot)
+    if omega < 1e-9:  # practically the same spot
+        return [[lon1, lat1], [lon2, lat2]]
+    sin_o = math.sin(omega)
+    if sin_o < 1e-9:  # antipodal: every meridian is "shortest", use a plain line
+        steps = max(1, int(points))
+        return [
+            [lon1 + (lon2 - lon1) * i / steps, lat1 + (lat2 - lat1) * i / steps]
+            for i in range(steps + 1)
+        ]
+    steps = max(1, int(points))
+    path = [[lon1, lat1]]
+    for i in range(1, steps):
+        t = i / steps
+        k1, k2 = math.sin((1 - t) * omega) / sin_o, math.sin(t * omega) / sin_o
+        x, y, z = (k1 * p1 + k2 * p2 for p1, p2 in zip(v1, v2, strict=True))
+        lat = math.degrees(math.atan2(z, math.hypot(x, y)))
+        lon = math.degrees(math.atan2(y, x))
+        prev = path[-1][0]
+        while lon - prev > 180:
+            lon -= 360
+        while lon - prev < -180:
+            lon += 360
+        path.append([lon, lat])
+    last = lon2
+    prev = path[-1][0]
+    while last - prev > 180:
+        last -= 360
+    while last - prev < -180:
+        last += 360
+    path.append([last, lat2])
+    return path
+
+
 def build_map_html(place, origin=None):
     """Return a complete standalone HTML5 page showing `place` (plus a line
     to `origin` when given and it is a different IP)."""
@@ -93,6 +148,8 @@ def build_map_html(place, origin=None):
             "It shows the provider's network location, not a street address."
         ),
         "origin": None,
+        "path": None,
+        "bounds": None,
         "distance": None,
         "legend": None,
     }
@@ -102,6 +159,12 @@ def build_map_html(place, origin=None):
             (lat, lon), (float(origin["Latitude"]), float(origin["Longitude"]))
         )
         data["origin"] = _point(origin)
+        path = great_circle_path((lat, lon), (data["origin"]["lat"], data["origin"]["lon"]))
+        data["path"] = path
+        # Marker sits at the path's (possibly +/-360 shifted) end so it touches the line.
+        data["origin"]["lon"] = path[-1][0]
+        lons, lats = [q[0] for q in path], [q[1] for q in path]
+        data["bounds"] = [[min(lons), min(lats)], [max(lons), max(lats)]]
         data["legend"] = f"● {point['ip']} (looked up)   ○ You, {data['origin']['ip']}"
         data["distance"] = "Distance: " + geo.describe_distance(km)
 
@@ -236,7 +299,7 @@ _TEMPLATE = """<!DOCTYPE html>
       map.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#333333', 'fill-opacity': 0.15 } });
       map.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#111111', 'line-width': 1.5, 'line-dasharray': [2, 2] } });
       if (o) {
-        map.addSource('link', { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[o.lon, o.lat], [p.lon, p.lat]] } } });
+        map.addSource('link', { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: d.path } } });
         map.addLayer({ id: 'link-line', type: 'line', source: 'link', paint: { 'line-color': '#111111', 'line-width': 2, 'line-dasharray': [3, 2] } });
       }
     }
@@ -245,7 +308,7 @@ _TEMPLATE = """<!DOCTYPE html>
     marker(p, 'place', map);
     if (o) {
       marker(o, 'origin', map);
-      map.fitBounds([[Math.min(p.lon, o.lon), Math.min(p.lat, o.lat)], [Math.max(p.lon, o.lon), Math.max(p.lat, o.lat)]],
+      map.fitBounds(d.bounds,
                     { padding: { top: 60, bottom: 60, left: 60, right: 60 }, animate: false });
     }
   } catch (err) { fail(); }
