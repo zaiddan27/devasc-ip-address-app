@@ -56,3 +56,70 @@ def test_my_ip_keeps_addresses_when_provider_fails():
 def test_unknown_feature_raises():
     with pytest.raises(ValueError):
         gui.run_action("nope")
+
+
+# ---------- map feature ----------
+PLACE = {"Query": "8.8.8.8", "IP": "8.8.8.8", "Latitude": 37.4056, "Longitude": -122.0775,
+         "City": "Mountain View", "Region": "California", "Country": "United States",
+         "ISP": "Google LLC", "Source": "ipwho.is", "Radius km": 25}
+HOME = dict(PLACE, Query="", IP="203.0.113.7", Latitude=14.5995, Longitude=120.9842,
+            City="Manila", Region="NCR", Country="Philippines")
+
+
+def _locate(target=None):
+    return dict(PLACE if target else HOME)
+
+
+def test_map_blank_uses_my_ip_and_no_origin_call():
+    with mock.patch.object(gui.lookup, "locate", side_effect=_locate) as loc, \
+         mock.patch.object(gui.map_view, "save_map", return_value="exports/maps/a.html") as save:
+        title, data = gui.run_action("map", "")
+    loc.assert_called_once_with(None)
+    save.assert_called_once()
+    assert save.call_args.args[1] is None
+    assert title == "Map: my public IP"
+    assert data["Map file"] == "exports/maps/a.html"
+    assert "Coordinates" in data and "Distance from you" not in data
+
+
+def test_map_value_adds_origin_distance_and_caches_it():
+    session = {}
+    with mock.patch.object(gui.lookup, "locate", side_effect=_locate) as loc, \
+         mock.patch.object(gui.map_view, "save_map", return_value="m.html"):
+        title, data = gui.run_action("map", "8.8.8.8", session)
+        gui.run_action("map", "8.8.8.8", session)
+    assert title == "Map: 8.8.8.8"
+    assert "km" in data["Distance from you"]
+    assert session["origin"]["IP"] == "203.0.113.7"
+    assert loc.call_count == 3  # target, origin once, target again
+
+
+def test_map_origin_failure_does_not_fail_action():
+    def locate(target=None):
+        if target is None:
+            raise ConnectionError("offline")
+        return dict(PLACE)
+    with mock.patch.object(gui.lookup, "locate", side_effect=locate), \
+         mock.patch.object(gui.map_view, "save_map", return_value="m.html"):
+        _title, data = gui.run_action("map", "8.8.8.8", {})
+    assert data["Map file"] == "m.html"
+    assert "Distance from you" not in data
+
+
+def test_map_lookup_error_propagates():
+    with mock.patch.object(gui.lookup, "locate", side_effect=LookupError("no coordinates")):
+        with pytest.raises(LookupError):
+            gui.run_action("map", "8.8.8.8")
+
+
+def test_place_from_result_builds_place():
+    place = gui.place_from_result({"IP": "8.8.8.8", "Latitude": "37.4056", "Longitude": -122.0775,
+                                   "City": "Mountain View"})
+    assert place["Latitude"] == 37.4056 and place["Longitude"] == -122.0775
+    assert place["Radius km"] == 25 and place["IP"] == "8.8.8.8"
+
+
+def test_place_from_result_none_without_coordinates():
+    assert gui.place_from_result({"Latitude": "N/A", "Longitude": "N/A"}) is None
+    assert gui.place_from_result({"Netmask": "255.255.255.0"}) is None
+    assert gui.place_from_result(None) is None
